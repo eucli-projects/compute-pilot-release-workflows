@@ -80,13 +80,16 @@ test('runCpServerRelease publishes self-repo release and updates self-repo catal
     ],
   });
   let uploadedCount = 0;
+  const uploadedAssets = new Map();
 
   const server = http.createServer((req, res) => {
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
-      const bodyStr = Buffer.concat(chunks).toString('utf8');
+      const bodyBuf = Buffer.concat(chunks);
+      const bodyStr = bodyBuf.toString('utf8');
       const url = req.url || '';
+      const parsedUrl = new URL(url, 'http://127.0.0.1');
       res.setHeader('Content-Type', 'application/json');
 
       if (req.method === 'GET' && url.includes('/contents/catalog.json')) {
@@ -117,6 +120,8 @@ test('runCpServerRelease publishes self-repo release and updates self-repo catal
       }
       if (req.method === 'POST' && url.startsWith('/uploads/77')) {
         uploadedCount += 1;
+        const assetName = parsedUrl.searchParams.get('name') || '';
+        uploadedAssets.set(assetName, bodyBuf.length);
         res.statusCode = 201;
         res.end(JSON.stringify({ id: 700 + uploadedCount }));
         return;
@@ -144,6 +149,28 @@ test('runCpServerRelease publishes self-repo release and updates self-repo catal
       releaseToken: 'ghs_self_repo_token',
       indexToken: '',
       apiBaseUrl: `http://127.0.0.1:${server.address().port}`,
+      probeAssetUrl: async (downloadUrl) => {
+        const assetName = decodeURIComponent(new URL(downloadUrl).pathname.split('/').pop() || '');
+        const contentLength = uploadedAssets.get(assetName);
+        if (contentLength === undefined) {
+          return {
+            url: downloadUrl,
+            finalUrl: downloadUrl,
+            status: 404,
+            ok: false,
+            method: 'HEAD',
+            contentLength: null,
+          };
+        }
+        return {
+          url: downloadUrl,
+          finalUrl: downloadUrl,
+          status: 200,
+          ok: true,
+          method: 'HEAD',
+          contentLength,
+        };
+      },
     });
 
     const result = await runCpServerRelease(
@@ -162,6 +189,9 @@ test('runCpServerRelease publishes self-repo release and updates self-repo catal
     assert.equal(result.dryRun, false);
     assert.equal(result.tag, 'compute-pilotd-v0.5.2');
     assert.equal(uploadedCount, 3);
+    if (result.remoteVerification) {
+      assert.equal(result.remoteVerification.ok, true);
+    }
 
     const updated = JSON.parse(catalogContent);
     assert.equal(updated.releases.length, 1);
