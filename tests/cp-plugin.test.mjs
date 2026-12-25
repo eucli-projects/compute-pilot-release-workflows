@@ -113,15 +113,32 @@ test('runCpPluginRelease publishes release and updates central compute-pilot-plu
     ],
   });
   let uploadedCount = 0;
+  const uploadedAssets = new Map();
 
   const server = http.createServer((req, res) => {
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
-      const bodyStr = Buffer.concat(chunks).toString('utf8');
+      const bodyBuf = Buffer.concat(chunks);
+      const bodyStr = bodyBuf.toString('utf8');
       const url = req.url || '';
+      const parsedUrl = new URL(url, 'http://127.0.0.1');
       res.setHeader('Content-Type', 'application/json');
 
+      if (
+        req.method === 'GET' &&
+        parsedUrl.pathname === '/repos/eucli-projects/compute-pilot-plugins/releases'
+      ) {
+        res.end(JSON.stringify([]));
+        return;
+      }
+      if (
+        req.method === 'GET' &&
+        parsedUrl.pathname === '/repos/eucli-projects/compute-pilot-plugins/tags'
+      ) {
+        res.end(JSON.stringify([]));
+        return;
+      }
       if (req.method === 'GET' && url.includes('/contents/catalog.json')) {
         res.end(
           JSON.stringify({
@@ -150,6 +167,8 @@ test('runCpPluginRelease publishes release and updates central compute-pilot-plu
       }
       if (req.method === 'POST' && url.startsWith('/uploads/88')) {
         uploadedCount += 1;
+        const assetName = parsedUrl.searchParams.get('name') || '';
+        uploadedAssets.set(assetName, bodyBuf.length);
         res.statusCode = 201;
         res.end(JSON.stringify({ id: 800 + uploadedCount }));
         return;
@@ -176,6 +195,28 @@ test('runCpPluginRelease publishes release and updates central compute-pilot-plu
       releaseToken: 'ghs_release_token',
       indexToken: 'ghp_index_token',
       apiBaseUrl: `http://127.0.0.1:${server.address().port}`,
+      probeAssetUrl: async (downloadUrl) => {
+        const assetName = decodeURIComponent(new URL(downloadUrl).pathname.split('/').pop() || '');
+        const contentLength = uploadedAssets.get(assetName);
+        if (contentLength === undefined) {
+          return {
+            url: downloadUrl,
+            finalUrl: downloadUrl,
+            status: 404,
+            ok: false,
+            method: 'HEAD',
+            contentLength: null,
+          };
+        }
+        return {
+          url: downloadUrl,
+          finalUrl: downloadUrl,
+          status: 200,
+          ok: true,
+          method: 'HEAD',
+          contentLength,
+        };
+      },
     });
 
     const result = await runCpPluginRelease(
@@ -194,6 +235,9 @@ test('runCpPluginRelease publishes release and updates central compute-pilot-plu
     assert.equal(result.dryRun, false);
     assert.equal(result.tag, 'comfyui-colab-v0.9.3');
     assert.equal(uploadedCount, 2);
+    if (result.remoteVerification) {
+      assert.equal(result.remoteVerification.ok, true);
+    }
 
     const updated = JSON.parse(catalogContent);
     assert.equal(updated.plugins.length, 1);
